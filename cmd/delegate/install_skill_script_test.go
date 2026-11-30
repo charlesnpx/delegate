@@ -48,7 +48,7 @@ func TestDelegatedInstallerPlanReportsSetupWhenToolsMissing(t *testing.T) {
 	if result.Schema != 1 || result.Name != "delegate" || result.Operation != "plan" || result.Kind != "delegated" {
 		t.Fatalf("unexpected delegated result: %#v", result)
 	}
-	for _, target := range []string{"tools", "claude", "codex"} {
+	for _, target := range []string{"tools", "claude", "codex", "agy"} {
 		if _, ok := result.Targets[target]; !ok {
 			t.Fatalf("target %q missing from %#v", target, result.Targets)
 		}
@@ -399,4 +399,45 @@ func warmDelegateModuleCache(t *testing.T, gomodcache, gocache string) {
 		return
 	}
 	t.Fatalf("warm module cache for offline installer test: %v\n%s", err, strings.TrimSpace(string(out)))
+}
+
+func TestDelegatedInstallerAgyInstallAndUninstall(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := runDelegatedInstallerScript(t, []string{"--install", "--target", "agy", "--json", "--install-root", root}, nil)
+	want := filepath.Join(root, ".gemini", "config", "skills", "delegate", "SKILL.md")
+	agy := installed.Targets["agy"]
+	if len(installed.Targets) != 1 || len(agy.Files) != 1 || agy.Files[0].Path != want || agy.Files[0].SHA256 == "" {
+		t.Fatalf("agy install targets = %#v", installed.Targets)
+	}
+	if len(agy.Removed) != 0 {
+		t.Fatalf("agy removed = %#v, want none", agy.Removed)
+	}
+	body, err := os.ReadFile(want)
+	if err != nil {
+		t.Fatalf("agy skill missing: %v", err)
+	}
+	parts := strings.SplitN(string(body), "---\n", 3)
+	if len(parts) != 3 || parts[0] != "" {
+		t.Fatalf("agy skill has no frontmatter:\n%s", body)
+	}
+	var keys []string
+	for _, line := range strings.Split(strings.TrimSpace(parts[1]), "\n") {
+		if line != "" && line[0] != ' ' && line[0] != '\t' {
+			keys = append(keys, strings.SplitN(line, ":", 2)[0])
+		}
+	}
+	if strings.Join(keys, ",") != "name,description" {
+		t.Fatalf("agy frontmatter keys = %v, want [name description]", keys)
+	}
+	removed := runDelegatedInstallerScript(t, []string{"--uninstall", "--target", "agy", "--json", "--install-root", root}, nil)
+	agyRemoved := removed.Targets["agy"]
+	if removed.Operation != "uninstall" || len(removed.Targets) != 1 || len(agyRemoved.Files) != 1 || agyRemoved.Files[0].Path != want || agyRemoved.Removed == nil || len(agyRemoved.Removed) != 0 {
+		t.Fatalf("agy uninstall manifest = %#v", removed)
+	}
+	if _, err := os.Stat(filepath.Dir(want)); !os.IsNotExist(err) {
+		t.Fatalf("agy skill dir still present after uninstall: %v", err)
+	}
 }

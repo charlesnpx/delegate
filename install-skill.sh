@@ -79,7 +79,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --target)
-      [[ $# -ge 2 ]] || die "--target requires claude, codex, tools, or all"
+      [[ $# -ge 2 ]] || die "--target requires claude, codex, agy, tools, or all"
       TARGET=$2
       shift 2
       ;;
@@ -92,7 +92,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      printf 'Usage: %s [--plan|--install|--uninstall] --target claude|codex|tools|all [--json] [--install-root <abs>]\n' "$0" >&2
+      printf 'Usage: %s [--plan|--install|--uninstall] --target claude|codex|agy|tools|all [--json] [--install-root <abs>]\n' "$0" >&2
       exit 0
       ;;
     *)
@@ -106,8 +106,8 @@ if [[ -z "$OPERATION" ]]; then
 fi
 
 case "$TARGET" in
-  claude|codex|tools|all) ;;
-  *) die "--target must be claude, codex, tools, or all" ;;
+  claude|codex|agy|tools|all) ;;
+  *) die "--target must be claude, codex, agy, tools, or all" ;;
 esac
 
 if [[ -n "$INSTALL_ROOT_ARG" && "$INSTALL_ROOT_ARG" != /* ]]; then
@@ -168,6 +168,10 @@ codex_requested() {
   [[ "$TARGET" == "codex" || "$TARGET" == "all" ]]
 }
 
+agy_requested() {
+  [[ "$TARGET" == "agy" || "$TARGET" == "all" ]]
+}
+
 decode_skill_dir() {
   local name=$1
   printf '%s\n' "${name//__colon__/:}"
@@ -193,10 +197,14 @@ codex_skills_root() {
   printf '%s\n' "$ROOT/.codex/skills"
 }
 
+agy_skills_root() {
+  printf '%s\n' "$ROOT/.gemini/config/skills"
+}
+
 set_skill_dirs_for_target() {
   local target=$1
   case "$target" in
-    claude|codex)
+    claude|codex|agy)
       SKILL_DIRS=(delegate)
       ;;
     *)
@@ -207,6 +215,10 @@ set_skill_dirs_for_target() {
 
 set_retired_skill_dirs_for_target() {
   local target=$1
+  if [[ "$target" == "agy" ]]; then
+    RETIRED_SKILL_DIRS=()
+    return
+  fi
   RETIRED_SKILL_DIRS=(
     delegate__colon__setup
     delegate__colon__status
@@ -240,6 +252,7 @@ skill_root_for_target() {
   case "$1" in
     claude) claude_skills_root ;;
     codex) codex_skills_root ;;
+    agy) agy_skills_root ;;
     *) die "unsupported skill target $1" ;;
   esac
 }
@@ -315,7 +328,7 @@ remove_retired_skills_for_target() {
   local target=$1
   local escaped path
   set_retired_skill_dirs_for_target "$target"
-  for escaped in "${RETIRED_SKILL_DIRS[@]}"; do
+  for escaped in ${RETIRED_SKILL_DIRS[@]+"${RETIRED_SKILL_DIRS[@]}"}; do
     path=$(skill_file_path "$target" "$escaped")
     rm -rf -- "$(dirname -- "$path")"
   done
@@ -341,6 +354,9 @@ case "$OPERATION" in
       install_skills_for_target codex
       remove_retired_skills_for_target codex
     fi
+    if agy_requested; then
+      install_skills_for_target agy
+    fi
     if ! command -v agentbus >/dev/null 2>&1; then
       add_warning "agentbus executable not found; install agentbus before using delegate skills"
     fi
@@ -356,6 +372,9 @@ case "$OPERATION" in
     if codex_requested; then
       uninstall_skills_for_target codex
       remove_retired_skills_for_target codex
+    fi
+    if agy_requested; then
+      uninstall_skills_for_target agy
     fi
     ;;
   *)
@@ -404,7 +423,7 @@ print_skill_target() {
   printf '],"removed":['
   first=1
   set_retired_skill_dirs_for_target "$target"
-  for escaped in "${RETIRED_SKILL_DIRS[@]}"; do
+  for escaped in ${RETIRED_SKILL_DIRS[@]+"${RETIRED_SKILL_DIRS[@]}"}; do
     path=$(skill_file_path "$target" "$escaped")
     if [[ $first -eq 0 ]]; then
       printf ','
@@ -420,7 +439,7 @@ print_targets() {
   local first=1
   local name
   case "$TARGET" in
-    all) names=(tools claude codex) ;;
+    all) names=(tools claude codex agy) ;;
     *) names=("$TARGET") ;;
   esac
   printf '{'
@@ -431,7 +450,7 @@ print_targets() {
     first=0
     case "$name" in
       tools) print_tool_target ;;
-      claude|codex) print_skill_target "$name" ;;
+      claude|codex|agy) print_skill_target "$name" ;;
       *) die "unsupported target $name" ;;
     esac
   done

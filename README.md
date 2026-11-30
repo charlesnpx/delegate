@@ -11,7 +11,7 @@ mise-en-place install agentbus
 mise-en-place install delegate
 ```
 
-The repository installer can install the CLI and managed skills for Codex and Claude Code:
+The repository installer can install the CLI and managed skill for Codex, Claude Code, and Antigravity (`agy`, installed to `~/.gemini/config/skills`):
 
 ```sh
 ./install-skill.sh --plan --target all --json
