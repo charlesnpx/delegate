@@ -48,7 +48,7 @@ func TestDelegatedInstallerPlanReportsSetupWhenToolsMissing(t *testing.T) {
 	if result.Schema != 1 || result.Name != "delegate" || result.Operation != "plan" || result.Kind != "delegated" {
 		t.Fatalf("unexpected delegated result: %#v", result)
 	}
-	for _, target := range []string{"tools", "claude", "codex"} {
+	for _, target := range []string{"tools", "claude", "codex", "agy"} {
 		if _, ok := result.Targets[target]; !ok {
 			t.Fatalf("target %q missing from %#v", target, result.Targets)
 		}
@@ -399,4 +399,27 @@ func warmDelegateModuleCache(t *testing.T, gomodcache, gocache string) {
 		return
 	}
 	t.Fatalf("warm module cache for offline installer test: %v\n%s", err, strings.TrimSpace(string(out)))
+}
+
+func TestDelegatedInstallerAgyInstallAndUninstall(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := runDelegatedInstallerScript(t, []string{"--install", "--target", "agy", "--json", "--install-root", root}, nil)
+	want := filepath.Join(root, ".gemini", "config", "skills", "delegate", "SKILL.md")
+	agy := installed.Targets["agy"]
+	if len(installed.Targets) != 1 || len(agy.Files) != 1 || agy.Files[0].Path != want || agy.Files[0].SHA256 == "" {
+		t.Fatalf("agy install targets = %#v", installed.Targets)
+	}
+	if len(agy.Removed) != 0 {
+		t.Fatalf("agy removed = %#v, want none", agy.Removed)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("agy skill missing: %v", err)
+	}
+	runDelegatedInstallerScript(t, []string{"--uninstall", "--target", "agy", "--json", "--install-root", root}, nil)
+	if _, err := os.Stat(filepath.Dir(want)); !os.IsNotExist(err) {
+		t.Fatalf("agy skill dir still present after uninstall: %v", err)
+	}
 }
