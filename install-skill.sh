@@ -282,6 +282,7 @@ sha256_file() {
 build_delegate() {
   local output=$1
   local err_file
+  command -v go >/dev/null 2>&1 || die "no prebuilt release binary was available and go executable not found"
   err_file=$(mktemp "${TMPDIR:-/tmp}/delegate-build.XXXXXX")
   rm -f -- "$output"
   mkdir -p -- "$(dirname -- "$output")"
@@ -298,6 +299,104 @@ build_delegate() {
   sed 's/^/go build: /' "$err_file" >&2
   rm -f -- "$err_file"
   exit 1
+}
+
+RELEASE_BASE_URL=${DELEGATE_RELEASE_BASE_URL:-https://github.com/charlesnpx/delegate/releases/download}
+INSTALL_FROM=${DELEGATE_INSTALL_FROM:-auto}
+
+release_asset_name() {
+  local os arch
+  case "$(uname -s)" in
+    Darwin) os=Darwin ;;
+    Linux) os=Linux ;;
+    *) return 1 ;;
+  esac
+  case "$(uname -m)" in
+    arm64|aarch64) arch=arm64 ;;
+    x86_64|amd64) arch=x86_64 ;;
+    *) return 1 ;;
+  esac
+  printf '%s_%s_%s.tar.gz\n' "$NAME" "$os" "$arch"
+}
+
+fetch_url() {
+  local url=$1
+  local output=$2
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 -o "$output" "$url"
+    return
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    wget -q -O "$output" "$url"
+    return
+  fi
+  return 1
+}
+
+# Prints a reason on stderr and returns non-zero when no verified release
+# binary could be installed, so the caller can fall back to a source build.
+download_delegate() {
+  local output=$1
+  local asset work base expected actual
+  asset=$(release_asset_name) || { printf 'unsupported platform %s/%s\n' "$(uname -s)" "$(uname -m)" >&2; return 1; }
+  work=$(mktemp -d "${TMPDIR:-/tmp}/delegate-release.XXXXXX")
+  base="$RELEASE_BASE_URL/v$VERSION"
+  if ! fetch_url "$base/checksums.txt" "$work/checksums.txt" 2>/dev/null; then
+    printf 'could not download %s/checksums.txt\n' "$base" >&2
+    rm -rf -- "$work"
+    return 1
+  fi
+  if ! fetch_url "$base/$asset" "$work/$asset" 2>/dev/null; then
+    printf 'could not download %s/%s\n' "$base" "$asset" >&2
+    rm -rf -- "$work"
+    return 1
+  fi
+  expected=$(awk -v name="$asset" '$2 == name {print $1}' "$work/checksums.txt")
+  actual=$(sha256_file "$work/$asset")
+  if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+    rm -rf -- "$work"
+    die "checksum mismatch for $asset from $base"
+  fi
+  if ! tar -xzf "$work/$asset" -C "$work" "$NAME" 2>/dev/null || [[ ! -f "$work/$NAME" ]]; then
+    rm -rf -- "$work"
+    die "release archive $asset did not contain $NAME"
+  fi
+  rm -f -- "$output"
+  mkdir -p -- "$(dirname -- "$output")"
+  mv -- "$work/$NAME" "$output"
+  chmod 0755 "$output"
+  rm -rf -- "$work"
+}
+
+install_delegate() {
+  local output=$1
+  local reason
+  case "$INSTALL_FROM" in
+    source)
+      build_delegate "$output"
+      ;;
+    release)
+      download_delegate "$output" || die "release download failed"
+      ;;
+    auto)
+      local status=0
+      reason=$(download_delegate "$output" 2>&1) || status=$?
+      case "$status" in
+        0) ;;
+        1)
+          add_warning "prebuilt release binary unavailable ($reason); built from source"
+          build_delegate "$output"
+          ;;
+        *)
+          printf '%s\n' "$reason" >&2
+          exit "$status"
+          ;;
+      esac
+      ;;
+    *)
+      die "DELEGATE_INSTALL_FROM must be auto, release, or source"
+      ;;
+  esac
 }
 
 install_skills_for_target() {
@@ -341,8 +440,7 @@ case "$OPERATION" in
     ;;
   install)
     if tools_requested; then
-      command -v go >/dev/null 2>&1 || die "go executable not found"
-      build_delegate "$TOOL_PATH"
+      install_delegate "$TOOL_PATH"
       TOOL_SHA=$(sha256_file "$TOOL_PATH")
       [[ -n "$TOOL_SHA" ]] || die "failed to compute sha256 for $TOOL_PATH"
     fi
@@ -460,7 +558,7 @@ print_targets() {
 printf '{"schema":%s,"name":"%s","version":"%s","operation":"%s","kind":"delegated"' \
   "$SCHEMA" "$(json_escape "$NAME")" "$(json_escape "$VERSION")" "$(json_escape "$OPERATION")"
 
-printf ',"setup":[{"kind":"executable","executable":"go","remediation":"Install Go and ensure go is on PATH before installing delegate tools."},{"kind":"executable","executable":"agentbus","remediation":"Install agentbus first; delegate skills call agentbus through the delegate CLI."}]'
+printf ',"setup":[{"kind":"executable","executable":"agentbus","remediation":"Install agentbus first; delegate skills call agentbus through the delegate CLI."}]'
 
 printf ',"targets":'
 print_targets
