@@ -112,8 +112,8 @@ setup = doc.get("setup")
 if not isinstance(setup, list):
     fail("setup is not an array")
 executables = {entry.get("executable") for entry in setup if isinstance(entry, dict) and entry.get("kind") == "executable"}
-if not {"go", "agentbus"}.issubset(executables):
-    fail("setup must require go and agentbus")
+if "agentbus" not in executables:
+    fail("setup must require agentbus")
 
 targets = doc.get("targets")
 if not isinstance(targets, dict):
@@ -151,7 +151,7 @@ print(version)
       | if .kind != "delegated" then fail("kind mismatch") else . end
       | if .operation != $operation then fail("operation mismatch") else . end
       | if (.setup | type) != "array" then fail("setup is not an array") else . end
-      | if ([.setup[] | select(type == "object" and .kind == "executable") | .executable] | index("go") and index("agentbus")) then . else fail("setup must require go and agentbus") end
+      | if ([.setup[] | select(type == "object" and .kind == "executable") | .executable] | index("agentbus")) then . else fail("setup must require agentbus") end
       | if (.targets | type) != "object" then fail("targets is not an object") else . end
       | reduce ["tools", "claude", "codex"][] as $target (.;
           if (.targets[$target] | type) != "object" then fail("targets." + $target + " is not an object")
@@ -291,7 +291,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-INSTALL_JSON=$(GOCACHE="${GOCACHE:-/private/tmp/delegate-gocache}" "$ROOT/install-skill.sh" --install --target all --json --install-root "$STAGE")
+INSTALL_JSON=$(DELEGATE_INSTALL_FROM="${DELEGATE_INSTALL_FROM:-source}" GOCACHE="${GOCACHE:-/private/tmp/delegate-gocache}" "$ROOT/install-skill.sh" --install --target all --json --install-root "$STAGE")
 INSTALL_VERSION=$(printf '%s' "$INSTALL_JSON" | decode_installer_json "install")
 if [[ "$INSTALL_VERSION" != "$VERSION" ]]; then
   printf 'release-check: installer version mismatch: got %s, want %s\n' "$INSTALL_VERSION" "$VERSION" >&2

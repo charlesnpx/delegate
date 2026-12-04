@@ -59,8 +59,8 @@ func TestDelegatedInstallerPlanReportsSetupWhenToolsMissing(t *testing.T) {
 			setup[requirement.Executable] = true
 		}
 	}
-	if !setup["go"] || !setup["agentbus"] {
-		t.Fatalf("setup = %#v, want go and agentbus executable requirements", result.Setup)
+	if !setup["agentbus"] || setup["go"] {
+		t.Fatalf("setup = %#v, want agentbus and not go", result.Setup)
 	}
 }
 
@@ -287,6 +287,7 @@ func TestDelegatedInstallerToolsInstallBuildsDelegate(t *testing.T) {
 		"GOPROXY=off",
 		"GOSUMDB=off",
 		"GOFLAGS=-modcacherw",
+		"DELEGATE_INSTALL_FROM=source",
 	}
 
 	installed := runDelegatedInstallerScript(t, []string{"--install", "--target", "tools", "--json", "--install-root", root}, env)
@@ -439,5 +440,116 @@ func TestDelegatedInstallerAgyInstallAndUninstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(want)); !os.IsNotExist(err) {
 		t.Fatalf("agy skill dir still present after uninstall: %v", err)
+	}
+}
+
+func writeFakeDelegateRelease(t *testing.T, version string, binary []byte, checksumOverride string) string {
+	t.Helper()
+	asset := "delegate_" + unameValue(t, "-s") + "_" + releaseArch(unameValue(t, "-m")) + ".tar.gz"
+	base := t.TempDir()
+	dir := filepath.Join(base, "v"+version)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "delegate"), binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, asset)
+	if out, err := exec.Command("tar", "-czf", archive, "-C", src, "delegate").CombinedOutput(); err != nil {
+		t.Fatalf("tar: %v: %s", err, out)
+	}
+	sum := checksumOverride
+	if sum == "" {
+		raw, err := os.ReadFile(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(raw)
+		sum = hex.EncodeToString(digest[:])
+	}
+	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(sum+"  "+asset+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return "file://" + base
+}
+
+func unameValue(t *testing.T, flag string) string {
+	t.Helper()
+	out, err := exec.Command("uname", flag).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func releaseArch(arch string) string {
+	switch arch {
+	case "aarch64":
+		return "arm64"
+	case "amd64":
+		return "x86_64"
+	default:
+		return arch
+	}
+}
+
+func installerVersion(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func TestDelegatedInstallerInstallsVerifiedReleaseBinaryWithoutGo(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(tmp, "root")
+	binary := []byte("#!/bin/sh\necho release-delegate\n")
+	env := []string{
+		"PATH=/usr/bin:/bin",
+		"DELEGATE_RELEASE_BASE_URL=" + writeFakeDelegateRelease(t, installerVersion(t), binary, ""),
+	}
+	installed := runDelegatedInstallerScript(t, []string{"--install", "--target", "tools", "--json", "--install-root", root}, env)
+	got, err := os.ReadFile(filepath.Join(root, ".local", "bin", "delegate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(binary) {
+		t.Fatalf("installed binary = %q, want release binary", got)
+	}
+	if containsInstallerWarning(installed.Warnings, "built from source") {
+		t.Fatalf("warnings = %#v, want release install", installed.Warnings)
+	}
+}
+
+func TestDelegatedInstallerRejectsReleaseChecksumMismatch(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(tmp, "root")
+	script, err := filepath.Abs(filepath.Join("..", "..", "install-skill.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/bash", script, "--install", "--target", "tools", "--json", "--install-root", root)
+	cmd.Env = append(os.Environ(),
+		"PATH=/usr/bin:/bin",
+		"DELEGATE_RELEASE_BASE_URL="+writeFakeDelegateRelease(t, installerVersion(t), []byte("binary"), strings.Repeat("0", 64)),
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("install succeeded despite checksum mismatch: %s", out)
+	}
+	if !strings.Contains(string(out), "checksum mismatch") {
+		t.Fatalf("output = %q, want checksum mismatch", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, ".local", "bin", "delegate")); !os.IsNotExist(statErr) {
+		t.Fatalf("binary installed despite checksum mismatch: %v", statErr)
 	}
 }
