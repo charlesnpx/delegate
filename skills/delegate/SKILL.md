@@ -5,7 +5,7 @@ description: Submit asynchronous tasks and reviews through Delegate and observe 
 
 # delegate
 
-Delegate submits tasks and reviews to Agentbus. Use Delegate to submit work, and Agentbus for wait, status, result, transcript, pause, cancel, steer, and session disposal. Save the JSON admission receipt with the result.
+Delegate submits tasks and reviews to Agentbus. Use Delegate to submit work, and Agentbus for wait, status, result, transcript, cancel, steer, and session disposal. Save the JSON admission receipt with the result.
 
 ## Submit work
 
@@ -66,7 +66,7 @@ Recovering unknown jobs:
 - `state=unknown` (result exit 14, such as a job that was running across a daemon restart) has no authoritative result and is never relaunched automatically. Inspect single-job `agentbus status "$JOB_ID" --json`, `agentbus transcript "$JOB_ID"`, `logPaths.stdout`/`stderr`, and the workspace (`git status`/`git diff` and observable side effects) to see what ran. Check `cleanup` and `resumable`: an `unknown` job does not need `--retain-session` to resume once the conversation is inactive and `cleanup=clean`, provided a provider session ID was recorded. After verifying workspace and cleanup state, either resume with `delegate task --resume "$JOB_ID"` or submit a new task with a fresh `--request-id` (replaying the original `--request-id` returns the existing `unknown` job with `deduplicated: true`).
 - `unknown_job` (exit 10, job ID not found) usually indicates a different `AGENTBUS_STATE_ROOT` or a submission that never reached the store. Verify `AGENTBUS_STATE_ROOT` and `agentbus status`, or replay with the original caller-owned `--request-id` if admission was ambiguous.
 
-`agentbus pause` and `agentbus cancel` do not re-observe or clear `cleanup=uncertain` on a terminal job. Only daemon startup reconciliation, resume admission (`delegate task --resume`), and `agentbus session discard` recheck whether a recorded process group has exited in its original scope (establishing `cleanup=clean` without signaling it).
+`agentbus cancel` does not re-observe or clear `cleanup=uncertain` on a terminal job. Daemon startup reconciliation, resume admission (`delegate task --resume`), `agentbus session discard`, and (in Agentbus 0.20 and later; older daemons do not) single-job `agentbus status <job-id>` and `agentbus result <job-id>` (`job.get`) recheck whether a recorded process group has exited in its original scope (establishing `cleanup=clean` without signaling it).
 
 Set `AGENTBUS_NO_AUTOSTART=1` for both CLIs during stopped-state tests and scratch-root inspection. Empty or `0` enables autostart; other nonempty values fail configuration validation. `AGENTBUS_STATE_ROOT` selects the exact root, and a scratch root alone does not disable autostart. Agentbus defaults to `$XDG_STATE_HOME/agentbus/v2` or `~/.local/state/agentbus/v2`. Delegate selects the Agentbus executable from `PATH` once per invocation. Changing a client's environment does not reconfigure a daemon already running. A `daemon_draining` response does not authorize autostart or replaying a submission.
 
