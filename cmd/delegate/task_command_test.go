@@ -359,7 +359,7 @@ func TestBareNumberTimeoutIsRejectedWithUnitSuggestions(t *testing.T) {
 
 func TestTaskRemovedFlagsAndPositionalPromptAreRejected(t *testing.T) {
 	removed := []string{
-		"--background", "--wait", "--json", "--prompt", "--prompt-stdin", "--handoff-prompt-file",
+		"--background", "--wait", "--prompt", "--prompt-stdin", "--handoff-prompt-file",
 		"--output-schema", "--output-schema-stdin", "--output-schema-file", "--strict-model", "--origin",
 		"--parent-client", "--parent-session", "--recover-request", "--steerable", "--write", "--verify", "--local-ipc",
 	}
@@ -375,6 +375,38 @@ func TestTaskRemovedFlagsAndPositionalPromptAreRejected(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"task", "--backend", "codex", "--prompt-file", "-", "positional prompt"}, strings.NewReader("prompt"), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "does not accept positional") {
 		t.Fatalf("positional code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestTaskJSONFlagIsNoOp(t *testing.T) {
+	fake := &fakeAgentbusClient{hello: helloWithBackends()}
+	restore := stubAgentbusGlobals(t, fake)
+	defer restore()
+
+	cwd := t.TempDir()
+	baseArgs := []string{"task", "--backend", "codex", "--cwd", cwd, "--prompt-file", "-", "--request-id", "caller/json-noop"}
+	var wantStdout, wantStderr bytes.Buffer
+	if code := run(baseArgs, strings.NewReader("prompt"), &wantStdout, &wantStderr); code != 0 {
+		t.Fatalf("without --json: code=%d stderr=%q", code, wantStderr.String())
+	}
+	for _, flagArg := range []string{"--json", "--json=false"} {
+		t.Run(flagArg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := append(append([]string(nil), baseArgs...), flagArg)
+			if code := run(args, strings.NewReader("prompt"), &stdout, &stderr); code != 0 {
+				t.Fatalf("%s: code=%d stderr=%q", flagArg, code, stderr.String())
+			}
+			if stdout.String() != wantStdout.String() {
+				t.Fatalf("%s stdout=%q, want %q", flagArg, stdout.String(), wantStdout.String())
+			}
+		})
+	}
+	var helpOut, helpErr bytes.Buffer
+	if code := run([]string{"task", "--help"}, nil, &helpOut, &helpErr); code != 0 {
+		t.Fatalf("help code=%d stderr=%q", code, helpErr.String())
+	}
+	if !strings.Contains(helpErr.String(), "-json") || !strings.Contains(helpErr.String(), "no-op") || !strings.Contains(helpErr.String(), "already JSON") {
+		t.Fatalf("help=%q, want -json no-op/already JSON notice", helpErr.String())
 	}
 }
 

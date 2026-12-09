@@ -5,22 +5,29 @@ description: Submit asynchronous tasks and reviews through Delegate and observe 
 
 # delegate
 
-Delegate 0.15.0 submits to Agentbus 0.18.0. Use Delegate for tasks and reviews, and Agentbus for status, result, transcript, cancel, steer, and session disposal. Save the JSON admission receipt with the result.
+Delegate submits tasks and reviews to Agentbus. Use Delegate to submit work, and Agentbus for wait, status, result, transcript, pause, cancel, steer, and session disposal. Save the JSON admission receipt with the result.
 
 ## Submit work
 
 ```sh
+RECEIPT=$(delegate task --backend <name> --cwd <absolute-workspace> \
+  --intent inspect --timeout 15m --tag run=x \
+  --prompt-file /path/to/prompt.txt --request-id <stable-request-id>)
+
 printf '%s' "$PROMPT" | delegate task --backend <name> --cwd <absolute-workspace> \
-  --intent inspect --prompt-file - --request-id <stable-request-id>
+  --intent edit --timeout 15m --tag run=x \
+  --prompt-file - --request-id <stable-request-id>
 ```
+
+Prefer writing multi-line or structured prompts to a file with a file-writing tool and passing `--prompt-file <path>`. This avoids shell quoting hazards, command-length limits, and heredoc redirections; use `--prompt-file -` only when piping stdin intentionally. `delegate task` always writes one JSON receipt line to stdout and diagnostics to stderr (`--json` is accepted as a no-op). For DCG-safe receipt capture, avoid shell output redirection such as `> receipt.json` that DCG may block: capture stdout in a variable (`RECEIPT=$(delegate task ...)`) or read it directly and save it with a file-writing tool. When stdout, stderr, and exit status must be written to disk beneath configured roots without shell redirection, use the `dcg-safe` capture workflow (never to bypass a DCG denial of the underlying command).
 
 Choose `--intent inspect` for investigation or `--intent edit` for requested changes; inspect is the default. Both use host execution. Inspect is a prompt contract, not a filesystem, network, credential, or tool boundary: ordinary builds, tests, caches, temporary files, and local services may write. After either intent, inspect repository status/diff and relevant observable side effects; lack of transcript file-change events does not prove no changes. Preserve unrelated user work. Allocate separate mutable workspaces for concurrent edits that could conflict.
 
 Choose actual supported provider model and effort IDs deliberately for the task's complexity and duration. Do not guess a model catalogue or add an automatic router. Receipt `modelRequested` and `effortRequested` describe submitted values; status separately reports requested, starting-time selected, and provider-reported values.
-Use `agentbus backends --json` to inspect the running daemon's executable and configured provider versions and defaults.
+`agentbus backends --json` returns `{daemonRelease, daemonExecutable, protocolVersion, backends}`, where each entry reports `backend`, `executablePath`, and `version` (plus `error` on probe failure, and `defaultModel`/`defaultEffort` only when configured on the daemon; otherwise omitted). It does not list available provider models or efforts.
 Delegate's stderr connection notice identifies the Agentbus client library and daemon releases, protocol, and daemon executable. An unknown development release is not a claimed match; a protocol-compatible release difference is informational.
 
-Omitting `--timeout` uses the two-hour execution default. Explicit `--timeout 0` or `--timeout 0s` means unlimited; positive durations require units, whole milliseconds, and at most four hours. Queue time is separate; initialization and correction consume the same execution budget. At 90% of a finite budget Agentbus attempts one best-effort deadline notice during an eligible initial turn, including fixed reviews; after late initialization it attempts the notice as soon as control is accepted if time remains. The notice reports the remaining time and asks the worker to finish, without adding review evidence or changing the deadline. Unlimited jobs and correction or retired turns receive no notice. For large evidence, give the worker an explicit permitted artifact path and retrieve its final report via `agentbus result`. Do not use `transcript --last 1` as a full-report API.
+Omitting `--timeout` uses the two-hour execution default. Explicit `--timeout 0` or `--timeout 0s` means unlimited; positive durations require units, whole milliseconds, and at most four hours. Queue time is separate; initialization and correction consume the same execution budget. At 90% of a finite budget Agentbus attempts one best-effort deadline notice during an eligible initial turn, including fixed reviews; after late initialization it attempts the notice as soon as control is accepted if time remains. The notice reports the remaining time and asks the worker to finish, without adding review evidence or changing the deadline. Unlimited jobs and correction or retired turns receive no notice. Because `agentbus result` returns only the worker's final assistant message, instruct workers to put their complete final report in their final message (or write large evidence to an explicit permitted artifact path and cite it in the final message). Do not use `transcript --last 1` as a full-report API.
 
 Generic tasks are steerable unless `--no-steer` is set; caller steering is accepted only during an eligible initial turn. Fixed tasks, including all reviews, reject caller steering with `not_steerable` in every job state, including after completion. The daemon reserves the message ID `agentbus-deadline-warning`. New review instructions or evidence require a new review; never retry with fresh message IDs to bypass fixed-input rejection. Steering receipts say `admitted`, `delivered`, `rejected`, or `unknown`; admission does not confirm provider delivery.
 
@@ -31,18 +38,35 @@ For replay, reuse the same explicit request ID, logical workspace, and immutable
 ## Observe and control
 
 ```sh
+agentbus wait [<job-id>...] [--workspace-key k] [--tag k=v]... [--cursor t] [--ignore-finished] [--timeout 3m] [--quiet-after 3m] [--queued-after 5m] [--first-check-after 0s] [--json]
+agentbus wait --tag run=x --timeout 3m
+agentbus wait --tag run=x --cursor "$CURSOR" --timeout 3m
 agentbus status "$JOB_ID" --json
 agentbus status --workspace-key "$WORKSPACE_KEY" --json
-agentbus status --tag 'run=example' --json
+agentbus status --tag run=x --json
 agentbus transcript "$JOB_ID" --kind message --last 10 --json
-agentbus result "$JOB_ID" --wait --wait-timeout 2h > report.txt
+agentbus result "$JOB_ID" --wait --wait-timeout 2h
 agentbus result "$JOB_ID" --json
 agentbus cancel "$JOB_ID" --json
 printf '%s' "$FOLLOWUP" | agentbus steer "$JOB_ID" --request-id "$MESSAGE_ID" --message-file -
 agentbus session discard "$JOB_ID" --json
 ```
 
-Job IDs are positional and options may follow them. `status` without an ID lists jobs, optionally filtered by workspace key, tags, or states. Successful status and transcript reads exit zero for any stored state; gaps, truncation, or pruning remain visible. Result is outcome-bearing: 0 completed, 2 queued/running, 3 schema noncompliant, 4 failed, 5 timeout, 6 interrupted, 7 canceled, 10 unknown job, 14 unknown outcome, 15 unavailable/corrupt result, and 16 observation timeout. `--wait-timeout` requires `--wait`; it is an observation limit (default 30 minutes), not the execution deadline, and expiry neither cancels nor extends the job. Steering exits 17 for rejected and 18 for unknown.
+Use `agentbus wait` to watch one or more job IDs or jobs selected by `--workspace-key` and repeatable `--tag k=v` filters. It exits 0 both when events arrive and when `--timeout` elapses with `no event`. Each call prints `cursor=<t>` (or includes the cursor in `--json`); pass that value back with `--cursor <t>` on the next call so you resume without missing or replaying prior events. `--ignore-finished` skips jobs that are already terminal; `--timeout` (default `3m`), `--quiet-after` (default `3m`), `--queued-after` (default `5m`), and `--first-check-after` (default `0s`) tune the wait window and event thresholds.
+
+Job IDs are positional and options may follow them. `status` has two distinct shapes:
+- List mode (`agentbus status` without a job ID, optionally filtered by `--workspace-key`, `--tag`, `--state`, and paginated with `--limit`/`--before`/`--all`) returns compact summaries (`jobs`, plus `truncated` and `nextCursor`): `jobId`, `backend`, `state`, `cleanup`, `createdAt`, `queuedAt`, `updatedAt`, plus optional `tags`, `modelReported`, `effortReported`, `failureClass`, `contract` (`evaluated`, `compliant`), and (only while this daemon has an active execution) `itemCount`, `lastItemAt`, `lastActivityAt`, and `liveness` (`alive`, `gone`, `unknown`). Watch `lastActivityAt` for stalls. List mode omits `workspaceKey`, `requestId`, `intent`, `inputMode`, `startedAt`, `finishedAt`, `timeout`, `deadline`, `remainingMs`, `queue`, `modelRequested`, `effortRequested`, `selection`, `resumable`, `sessionDiscardedAt`, `cancellationReason`, `result`, detailed `failure`, `diagnostics`, `logPaths`, and `steers`.
+- Single-job mode (`agentbus status <job-id> [--json]`) returns the full `job.get` record (`--json` is identical to `agentbus result <job-id> --json`; plain output omits result text), including all of those detailed fields, but does not include the live list-only activity/liveness fields (`updatedAt`, `itemCount`, `lastItemAt`, `lastActivityAt`, `liveness`). Use list mode or `agentbus transcript <job-id>` for `liveness` and active progress.
+
+`agentbus result <job-id>` emits only the job's final assistant message (the authoritative result artifact), not earlier messages, tool outputs, or logs; use `agentbus transcript <job-id>` to inspect intermediate activity. To read or archive result bytes without shell redirection, use `result.resultPath` from `agentbus result "$JOB_ID" --json` or a DCG-safe capture workflow. Successful status and transcript reads exit zero for any stored state; gaps, truncation, or pruning remain visible. Result is outcome-bearing: 0 completed, 2 queued/running, 3 schema noncompliant, 4 failed, 5 timeout, 6 interrupted, 7 canceled, 10 unknown job, 14 unknown outcome, 15 unavailable/corrupt result, and 16 observation timeout. `--wait-timeout` requires `--wait`; it is an observation limit (default 30 minutes), not the execution deadline, and expiry neither cancels nor extends the job. Steering exits 17 for rejected and 18 for unknown.
+
+On `failure.class = backend_error`, inspect single-job `agentbus status "$JOB_ID" --json` and read the captured stdout log at `logPaths.stdout` (as well as `logPaths.stderr` if needed, checking `stdoutTruncated`, `stderrTruncated`, and `logsPruned`). Backend CLIs often emit the actual structured error payload on stdout rather than stderr, so `failure.reason` alone may not show the underlying failure.
+
+Recovering unknown jobs:
+- `state=unknown` (result exit 14, such as a job that was running across a daemon restart) has no authoritative result and is never relaunched automatically. Inspect single-job `agentbus status "$JOB_ID" --json`, `agentbus transcript "$JOB_ID"`, `logPaths.stdout`/`stderr`, and the workspace (`git status`/`git diff` and observable side effects) to see what ran. Check `cleanup` and `resumable`: an `unknown` job does not need `--retain-session` to resume once the conversation is inactive and `cleanup=clean`, provided a provider session ID was recorded. After verifying workspace and cleanup state, either resume with `delegate task --resume "$JOB_ID"` or submit a new task with a fresh `--request-id` (replaying the original `--request-id` returns the existing `unknown` job with `deduplicated: true`).
+- `unknown_job` (exit 10, job ID not found) usually indicates a different `AGENTBUS_STATE_ROOT` or a submission that never reached the store. Verify `AGENTBUS_STATE_ROOT` and `agentbus status`, or replay with the original caller-owned `--request-id` if admission was ambiguous.
+
+`agentbus pause` and `agentbus cancel` do not re-observe or clear `cleanup=uncertain` on a terminal job. Only daemon startup reconciliation, resume admission (`delegate task --resume`), and `agentbus session discard` recheck whether a recorded process group has exited in its original scope (establishing `cleanup=clean` without signaling it).
 
 Set `AGENTBUS_NO_AUTOSTART=1` for both CLIs during stopped-state tests and scratch-root inspection. Empty or `0` enables autostart; other nonempty values fail configuration validation. `AGENTBUS_STATE_ROOT` selects the exact root, and a scratch root alone does not disable autostart. Agentbus defaults to `$XDG_STATE_HOME/agentbus/v2` or `~/.local/state/agentbus/v2`. Delegate selects the Agentbus executable from `PATH` once per invocation. Changing a client's environment does not reconfigure a daemon already running. A `daemon_draining` response does not authorize autostart or replaying a submission.
 
