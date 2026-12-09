@@ -228,6 +228,7 @@ func parseTaskOptions(args []string, stderr io.Writer) (taskOptions, error) {
 	fs.StringVar(&opts.ResumeJobID, "resume", "", "resume a prior job; creates a new job with a fresh deadline")
 	fs.BoolVar(&opts.RetainSession, "retain-session", false, "request session retention; dispose with agentbus session discard <job-id>")
 	fs.Var(&tags, "tag", "task tag in key=value form (repeatable)")
+	_ = fs.Bool("json", false, "no-op; output is already JSON")
 	if err := fs.Parse(args); err != nil {
 		return taskOptions{}, err
 	}
